@@ -1471,7 +1471,7 @@ html, body {
 .list-item .li-company { font-size: 12px; color: #64748b; margin-top: 2px; }
 .list-item .li-dist { font-size: 12px; color: #059669; font-weight: 600; margin-top: 3px; }
 
-/* ── 상세 패널 (바텀 시트 위 슬라이드업) ── */
+/* ── 상세 패널 (바텀 시트 — 3단계: peek/half/full) ── */
 #detail-panel {
   position: fixed;
   left: 0; right: 0; bottom: 0;
@@ -1479,13 +1479,18 @@ html, body {
   background: #fff;
   border-radius: 18px 18px 0 0;
   box-shadow: 0 -4px 24px rgba(0,0,0,0.22);
-  transform: translateY(100%);
   transition: transform 0.3s cubic-bezier(0.4,0,0.2,1);
-  max-height: 80dvh;
-  max-height: 80vh;
+  transform: translateY(100%);   /* 숨김 */
+  height: 85dvh;
+  height: 85vh;
   display: flex; flex-direction: column;
 }
-#detail-panel.show { transform: translateY(0); }
+/* peek: 요약 1줄만 보임 (120px) */
+#detail-panel.peek { transform: translateY(calc(100% - 120px)); }
+/* half: 절반 */
+#detail-panel.half { transform: translateY(50%); }
+/* full: 전체 */
+#detail-panel.full { transform: translateY(0); }
 
 #detail-header {
   flex-shrink: 0;
@@ -1493,6 +1498,8 @@ html, body {
   padding: 14px 16px 10px;
   border-bottom: 1px solid #f1f5f9;
   position: relative;
+  touch-action: none;           /* 스와이프 드래그 전용 */
+  cursor: grab;
 }
 #detail-handle-bar {
   width: 40px; height: 4px; background: #cbd5e1; border-radius: 2px;
@@ -1524,6 +1531,18 @@ html, body {
   min-height: 48px;
 }
 #detail-route-btn:active { background: #2563eb; }
+
+/* peek 요약줄 */
+#detail-peek-summary {
+  flex-shrink: 0;
+  padding: 6px 16px 10px;
+  font-size: 13px; color: #059669; font-weight: 600;
+  display: none;
+  border-bottom: 1px solid #f1f5f9;
+}
+#detail-panel.peek #detail-peek-summary { display: block; }
+/* peek에서는 본문 숨기기 */
+#detail-panel.peek #detail-body { display: none; }
 
 /* ── 지도 위 플로팅 버튼 ── */
 #fab-list {
@@ -1604,8 +1623,9 @@ html, body {
   <div id="detail-header">
     <div id="detail-handle-bar"></div>
     <div id="detail-title">상세 정보</div>
-    <button id="detail-close" onclick="hideDetail()">✕</button>
+    <button id="detail-close" onclick="closeDetail()">✕</button>
   </div>
+  <div id="detail-peek-summary"></div>
   <div id="detail-body">
     <table id="detail-table"></table>
     <a id="detail-route-btn" href="#" target="_blank">🗺️ 카카오맵 길찾기 열기</a>
@@ -1866,11 +1886,29 @@ function selectItem(idx, row, route, done) {
   showDetail(row, route);
 }
 
-// ── 상세 패널 ─────────────────────────────────────────────────────────────
+// ── 상세 패널 3단계: peek / half / full ──────────────────────────────────
+let detailState = 'hidden';  // hidden | peek | half | full
+const detailPanel = null;    // lazy init below
+
+function setDetailState(state) {
+  const dp = document.getElementById('detail-panel');
+  dp.classList.remove('peek','half','full');
+  if (state !== 'hidden') dp.classList.add(state);
+  detailState = state;
+  // peek/half일 때 지도 영역 커지므로 리사이즈
+  setTimeout(fixMapSize, 350);
+}
+
 function showDetail(row, route) {
   const name     = row['토취원명'] || '?';
   const company  = row['계약업체'] || '?';
   document.getElementById('detail-title').textContent = name;
+
+  // peek 요약줄
+  const routeDist = route ? fmtDist(route.distance_m) : '경로 없음';
+  const routeDur  = route ? fmtDur(route.duration_s)  : '-';
+  document.getElementById('detail-peek-summary').textContent =
+    `📏 ${routeDist}  ⏱ ${routeDur}  ▲ 위로 올려 상세보기`;
 
   const date      = (row['계약일(협의일)'] || '').toString().split('T')[0];
   const spec      = row['규격'] || '-';
@@ -1879,8 +1917,6 @@ function showDetail(row, route) {
   const unitPrice = row['계약단가(원/M3)'] || '-';
   const note      = row['비고'] || '-';
   const addr      = row['토취원주소'] || row['address'] || '-';
-  const routeDist = route ? fmtDist(route.distance_m) : '경로 없음';
-  const routeDur  = route ? fmtDur(route.duration_s)  : '-';
   const toll      = (route && route.toll != null) ? `${route.toll.toLocaleString()}원` : '-';
   const taxi      = (route && route.taxi != null) ? `${route.taxi.toLocaleString()}원` : '-';
 
@@ -1909,22 +1945,72 @@ function showDetail(row, route) {
 
   const kakaoUrl = `https://map.kakao.com/link/from/${encodeURIComponent(ORIGIN.name)},${ORIGIN.lat},${ORIGIN.lng}/to/${encodeURIComponent(name)},${row.lat},${row.lng}`;
   document.getElementById('detail-route-btn').href = kakaoUrl;
-  document.getElementById('detail-panel').classList.add('show');
+
+  // peek 상태로 열기 (지도 + 루트 크게 보임)
+  setDetailState('peek');
 }
 
-function hideDetail() {
-  document.getElementById('detail-panel').classList.remove('show');
-  // 상세 패널 닫힐 때 선택 해제
-  if (activeIdx !== null && markerRef[activeIdx]) {
-    const p = markerRef[activeIdx];
-    p.marker.setIcon(makeTosaIcon(p.done, false));
+// ✕ 버튼 → peek이면 완전 닫기(선택 해제), half/full이면 peek로
+function closeDetail() {
+  if (detailState === 'peek') {
+    // 완전 닫기 + 선택 해제
+    setDetailState('hidden');
+    if (activeIdx !== null && markerRef[activeIdx]) {
+      const p = markerRef[activeIdx];
+      p.marker.setIcon(makeTosaIcon(p.done, false));
+    }
+    routeHlLayer.clearLayers();
+    Object.entries(polylineMap).forEach(([i, poly]) =>
+      poly.setStyle({ color: '#9ca3af', weight: 2, opacity: 0.5 })
+    );
+    activeIdx = null;
+  } else {
+    // half/full → peek (루트 유지, 지도 크게)
+    setDetailState('peek');
   }
-  routeHlLayer.clearLayers();
-  Object.entries(polylineMap).forEach(([i, poly]) =>
-    poly.setStyle({ color: '#9ca3af', weight: 2, opacity: 0.5 })
-  );
-  activeIdx = null;
 }
+
+// ── 상세 패널 터치 드래그 ─────────────────────────────────────────────────
+(function initDetailDrag() {
+  const header = document.getElementById('detail-header');
+  const dp     = document.getElementById('detail-panel');
+  let startY = 0, startState = '';
+
+  header.addEventListener('touchstart', (e) => {
+    startY = e.touches[0].clientY;
+    startState = detailState;
+    dp.style.transition = 'none';
+  }, { passive: true });
+
+  header.addEventListener('touchmove', (e) => {
+    // 드래그 중에는 자유롭게 이동 (시각 피드백)
+  }, { passive: true });
+
+  header.addEventListener('touchend', (e) => {
+    dp.style.transition = '';
+    const endY = e.changedTouches[0].clientY;
+    const dy = endY - startY;
+
+    if (dy < -50) {
+      // 위로 스와이프 → 한 단계 올리기
+      if (startState === 'peek') setDetailState('half');
+      else if (startState === 'half') setDetailState('full');
+    } else if (dy > 50) {
+      // 아래로 스와이프 → 한 단계 내리기
+      if (startState === 'full') setDetailState('half');
+      else if (startState === 'half') setDetailState('peek');
+      else if (startState === 'peek') {
+        // peek에서 더 내리면 완전 닫기
+        closeDetail();       // peek → hidden
+      }
+    }
+    // dy가 작으면 탭으로 간주 → 토글
+    else if (Math.abs(dy) < 10) {
+      if (startState === 'peek') setDetailState('half');
+      else if (startState === 'half' || startState === 'full') setDetailState('peek');
+    }
+  }, { passive: true });
+})();
 
 // ── 지도 리사이즈 (주소창 높이 변경 대응) ────────────────────────────────
 window.addEventListener('resize', fixMapSize);
